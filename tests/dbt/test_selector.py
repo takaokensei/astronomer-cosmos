@@ -468,6 +468,49 @@ def test_select_nodes_by_select_intersection():
     assert selected == {}
 
 
+@pytest.mark.parametrize(
+    "select, expected",
+    [
+        ("path:models/staging,path:models/marts", []),
+        ("path:models/staging,path:models/staging/stripe", ["payments"]),
+        ("config.tags:daily,config.tags:finance", ["fct_orders", "payments"]),
+        ("config.tags:finance,config.tags:daily", ["fct_orders", "payments"]),
+        ("config.tags:daily,config.tags:daily", ["fct_orders", "payments", "stg_orders"]),
+        ("config.materialized:view,config.materialized:table", []),
+        ("resource_type:model,resource_type:test", []),
+        ("package:shop,package:other", []),
+        ("group:finance,group:sales", []),
+        ("fqn:shop.marts.fct_orders,fqn:shop.staging.stg_orders", []),
+        ("stg_orders,fct_orders", []),
+        ("staging,stg_orders", ["stg_orders"]),
+    ],
+)
+def test_select_nodes_by_intersection_of_the_same_method(select, expected):
+    """Every item of a comma-separated statement has to match. Expected values verified against ``dbt ls --select``."""
+    nodes = {}
+    for name, folder, config in [
+        ("stg_orders", "staging", {"tags": ["daily"], "materialized": "view", "group": "sales"}),
+        ("payments", "staging/stripe", {"tags": ["daily", "finance"], "materialized": "view", "group": "finance"}),
+        ("fct_orders", "marts", {"tags": ["daily", "finance"], "materialized": "table", "group": "finance"}),
+        ("dim_dates", "marts", {"tags": ["finance"], "materialized": "table", "group": "sales"}),
+    ]:
+        nodes[f"model.shop.{name}"] = DbtNode(
+            unique_id=f"model.shop.{name}",
+            resource_type=DbtResourceType.MODEL,
+            depends_on=[],
+            path_base=SAMPLE_PROJ_PATH,
+            original_file_path=Path(f"models/{folder}/{name}.sql"),
+            tags=config["tags"],
+            config=config,
+            package_name="shop",
+            fqn=["shop", *folder.split("/"), name],
+        )
+
+    selected = select_nodes(project_dir=SAMPLE_PROJ_PATH, nodes=nodes, select=[select])
+
+    assert sorted(node.name for node in selected.values()) == expected
+
+
 def test_select_nodes_by_exclude_tag():
     selected = select_nodes(project_dir=SAMPLE_PROJ_PATH, nodes=sample_nodes, exclude=["tag:has_child"])
     expected = {

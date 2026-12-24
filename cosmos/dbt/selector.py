@@ -593,9 +593,12 @@ class SelectorConfig:
     def _parse_config_selector(self, item: str) -> None:
         index = len(CONFIG_SELECTOR)
         key, value = item[index:].split(":")
-
         if key in SUPPORTED_CONFIG or key.startswith(CONFIG_META_PATH):
-            self.config[key] = value
+            if self.config.get(key, value) != value:
+                # self.config holds one value per key, so intersect with any further value as a graph selector
+                self._parse_unknown_selector(item)
+            else:
+                self.config[key] = value
 
     def _parse_tag_selector(self, item: str) -> None:
         index = len(TAG_SELECTOR)
@@ -776,6 +779,9 @@ class NodeSelector:
     def _passes_selector_filters(self, node: DbtNode) -> bool:
         """Return True if node matches all configured selector filters.
 
+        The filters come from the comma-separated items of one statement, which is an intersection, so a node has to
+        match every value of a filter that is repeated, like in ``path:models/staging,path:models/staging/stripe``.
+
         Filters: path, fqn, resource_type, exclude_resource_type, source, exposure, package, group,
         bare identifier.
         """
@@ -804,46 +810,42 @@ class NodeSelector:
         return True
 
     def _is_fqn_matching(self, node: DbtNode) -> bool:
-        """Checks if the node's fully qualified name exactly matches any of the config's fqn selector values."""
+        """Checks if the node's fully qualified name exactly matches all of the config's fqn selector values."""
         node_fqn = _node_fqn_str(node)
         if node_fqn is None or not _is_matched_by_fqn_method(node):
             return False
-        return any(_fqn_matches(node_fqn, fqn_value) for fqn_value in self.config.fqns)
+        return all(_fqn_matches(node_fqn, fqn_value) for fqn_value in self.config.fqns)
 
     def _is_resource_type_matching(self, node: DbtNode) -> bool:
-        """Checks if the node's resource type is a subset of the config's resource type."""
-        if node.resource_type.value not in self.config.resource_types:
-            return False
-        return True
+        """Checks if the node's resource type matches all of the config's resource types."""
+        return all(node.resource_type.value == resource_type for resource_type in self.config.resource_types)
 
     def _is_exclude_resource_type_matching(self, node: DbtNode) -> bool:
         """Checks if the node's resource type is a subset of the config's exclude resource type."""
         return node.resource_type.value in self.config.exclude_resource_types
 
     def _is_source_matching(self, node: DbtNode) -> bool:
-        """Checks if the node matches any of the config's ``source:`` selectors."""
-        return any(_source_selector_matches(node, source) for source in self.config.sources)
+        """Checks if the node matches all of the config's ``source:`` selectors."""
+        return all(_source_selector_matches(node, source) for source in self.config.sources)
 
     def _is_exposure_matching(self, node: DbtNode) -> bool:
-        """Checks if the node's exposure is a subset of the config's exposure."""
+        """Checks if the node is an exposure that matches all of the config's exposures."""
         if node.resource_type != DbtResourceType.EXPOSURE:
             return False
-        if node.resource_name not in self.config.exposures:
-            return False
-        return True
+        return all(node.resource_name == exposure for exposure in self.config.exposures)
 
     def _is_package_matching(self, node: DbtNode) -> bool:
-        """Checks if the node's package is in the config's package list."""
-        return (node.package_name or "") in self.config.packages
+        """Checks if the node's package matches all of the config's packages."""
+        return all((node.package_name or "") == package for package in self.config.packages)
 
     def _is_group_matching(self, node: DbtNode) -> bool:
-        """Checks if the node's dbt group is in the config's group list. Ungrouped nodes never match."""
-        return node.config.get("group") in self.config.groups
+        """Checks if the node's dbt group matches all of the config's groups. Ungrouped nodes never match."""
+        return all(node.config.get("group") == group for group in self.config.groups)
 
     def _is_bare_identifier_matching(self, node: DbtNode) -> bool:
         """Match bare identifiers via :func:`_node_matches_bare_identifier` (dbt fqn selector, with a
         package/name/folder fallback when the node has no fqn)."""
-        return any(_node_matches_bare_identifier(node, bare) for bare in self.config.bare_identifiers)
+        return all(_node_matches_bare_identifier(node, bare) for bare in self.config.bare_identifiers)
 
     def _is_tags_subset(self, node: DbtNode) -> bool:
         """Checks if the config's tags are a subset of the node's effective tags."""
@@ -867,10 +869,11 @@ class NodeSelector:
         return True
 
     def _is_path_matching(self, node: DbtNode) -> bool:
-        """Checks if the node's path is a subset of the config's paths."""
-        for filter_path in self.config.paths:
-            if filter_path in node.file_path.parents or filter_path == node.file_path:
-                return True
+        """Checks if the node's path is, or is inside, all of the config's paths."""
+        if all(
+            filter_path in node.file_path.parents or filter_path == node.file_path for filter_path in self.config.paths
+        ):
+            return True
 
         # if it's a test coming from a schema.yml file, check the model's file_path
         if node.resource_type == DbtResourceType.TEST and node.file_path.name == "schema.yml":
